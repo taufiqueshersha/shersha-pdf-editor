@@ -1,10 +1,12 @@
 package com.shersha.pdfeditor
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +20,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
@@ -26,20 +29,28 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraPhotoUri: Uri? = null
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val uris = if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val clip = result.data?.clipData
-            if (clip != null) {
-                Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
-            } else {
-                result.data?.data?.let { arrayOf(it) }
+        val uris = if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val clip = data?.clipData
+            when {
+                clip != null -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                data?.data != null -> arrayOf(data.data!!)
+                cameraPhotoUri != null -> arrayOf(cameraPhotoUri!!)
+                else -> null
             }
         } else null
         filePathCallback?.onReceiveValue(uris)
         filePathCallback = null
+        cameraPhotoUri = null
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -47,6 +58,10 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         webView = WebView(this)
         setContentView(webView)
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -67,11 +82,35 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = callback
-                val intent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "*/*"
+
+                val acceptTypes = params?.acceptTypes?.joinToString(",") ?: ""
+                val isImage = acceptTypes.contains("image") || params?.isCaptureEnabled == true
+
+                val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = if (isImage && !acceptTypes.contains("pdf")) "image/*" else "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                fileChooserLauncher.launch(Intent.createChooser(intent, "Select File"))
+
+                val chooser = Intent(Intent.ACTION_CHOOSER).apply {
+                    putExtra(Intent.EXTRA_INTENT, contentIntent)
+                    putExtra(Intent.EXTRA_TITLE, "Select File or Camera")
+                }
+
+                if (isImage) {
+                    try {
+                        val photoFile = File(cacheDir, "scan_${System.currentTimeMillis()}.jpg")
+                        cameraPhotoUri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", photoFile)
+                        val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                            putExtra(MediaStore.EXTRA_OUTPUT, cameraPhotoUri)
+                        }
+                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camIntent))
+                    } catch (_: Exception) {
+                        cameraPhotoUri = null
+                    }
+                }
+
+                fileChooserLauncher.launch(chooser)
                 return true
             }
         }
