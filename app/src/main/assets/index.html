@@ -708,86 +708,156 @@ async function runSmartCompress(useTargetKb) {
   }
 }
 
-// ---------- 4. CAMSCANNER PRO (IMAGE TO PDF / DOCUMENT SCANNER) ----------
-let scanPages = []; // { name, origSrc, corners: [{x,y}x4 normalized 0..1], rot: 0, filter: 'magic', brightness: 0, contrast: 20, processedUrl: '' }
+// ---------- 4. CAMSCANNER PRO (FULL WORKFLOW + LIVE CAMERA + FILTERS) ----------
+let scanPages = []; // { name, origSrc, corners, rot, filter, brightness, contrast, processedUrl }
 let cropEditIdx = -1;
 let cropDragCorner = -1;
+let liveStream = null;
+let liveFacing = 'environment';
 
 function renderImg2PdfTool(body) {
   scanPages = [];
   cropEditIdx = -1;
+  stopLiveCamera();
   body.innerHTML = `
-    <div class="space-y-4">
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label class="flex items-center justify-center gap-3 border-2 border-dashed border-blue-400 dark:border-blue-600 rounded-2xl p-4 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/30 transition bg-slate-50 dark:bg-slate-800/40">
-          <i data-lucide="camera" class="w-7 h-7 text-blue-600"></i>
+    <div class="space-y-5">
+      <!-- Stepper Header -->
+      <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-600/10 via-orange-500/10 to-emerald-500/10 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
+        <span class="flex items-center gap-1.5 text-blue-600 dark:text-blue-400"><span class="w-5 h-5 rounded-full bg-blue-600 text-white inline-flex items-center justify-center text-[11px]">1</span> Scan / Upload</span>
+        <span class="text-slate-400">→</span>
+        <span class="flex items-center gap-1.5 text-orange-600 dark:text-orange-400"><span class="w-5 h-5 rounded-full bg-orange-500 text-white inline-flex items-center justify-center text-[11px]">2</span> Perspective Crop &amp; Magic Filter</span>
+        <span class="text-slate-400">→</span>
+        <span class="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400"><span class="w-5 h-5 rounded-full bg-emerald-600 text-white inline-flex items-center justify-center text-[11px]">3</span> Clean PDF / Print / Share</span>
+      </div>
+
+      <!-- Capture / Upload Controls -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <button type="button" onclick="startLiveCamera()" class="flex items-center gap-3 p-4 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-md hover:opacity-95 transition text-left">
+          <div class="w-11 h-11 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+            <i data-lucide="aperture" class="w-6 h-6"></i>
+          </div>
           <div>
-            <div class="font-bold text-sm">Camera Scan (Live Photo)</div>
-            <div class="text-xs text-slate-500">Seedhe camera se document khinchein</div>
+            <div class="font-bold text-sm">Live CamScanner</div>
+            <div class="text-[11px] text-blue-100">Batch mode + A4 frame guide</div>
+          </div>
+        </button>
+
+        <label class="flex items-center gap-3 p-4 rounded-2xl border-2 border-dashed border-orange-400 dark:border-orange-600 bg-orange-50/50 dark:bg-orange-950/20 cursor-pointer hover:bg-orange-50 transition">
+          <div class="w-11 h-11 rounded-xl bg-orange-500 text-white flex items-center justify-center shrink-0">
+            <i data-lucide="camera" class="w-6 h-6"></i>
+          </div>
+          <div>
+            <div class="font-bold text-sm">Phone Camera</div>
+            <div class="text-[11px] text-slate-500 dark:text-slate-400">HD photo click karein</div>
           </div>
           <input type="file" accept="image/*" capture="environment" class="hidden" onchange="addScanImages(this.files)" />
         </label>
-        <label class="flex items-center justify-center gap-3 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-4 cursor-pointer hover:border-blue-500 transition bg-slate-50 dark:bg-slate-800/40">
-          <i data-lucide="image-plus" class="w-7 h-7 text-indigo-500"></i>
+
+        <label class="flex items-center gap-3 p-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 cursor-pointer hover:border-blue-500 transition">
+          <div class="w-11 h-11 rounded-xl bg-slate-800 dark:bg-slate-700 text-white flex items-center justify-center shrink-0">
+            <i data-lucide="images" class="w-6 h-6"></i>
+          </div>
           <div>
-            <div class="font-bold text-sm">Gallery / Multiple Photos</div>
-            <div class="text-xs text-slate-500">Ek saath kai pages select karein</div>
+            <div class="font-bold text-sm">Import Gallery</div>
+            <div class="text-[11px] text-slate-500 dark:text-slate-400">Multiple photos select karein</div>
           </div>
           <input type="file" accept="image/*" multiple class="hidden" onchange="addScanImages(this.files)" />
         </label>
       </div>
 
-      <div class="flex flex-wrap items-center gap-3 p-3.5 rounded-xl bg-slate-100 dark:bg-slate-800">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-bold">Global Filter:</span>
-          <select id="scan-filter" onchange="applyGlobalScanFilter(this.value)" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold">
-            <option value="magic" selected>Magic Color (CamScanner)</option>
-            <option value="bw">B&amp;W Adaptive (Xerox Sharp)</option>
-            <option value="gray">Grayscale</option>
-            <option value="none">Original Color</option>
-          </select>
+      <!-- Live Camera Viewfinder -->
+      <div id="live-cam-panel" class="hidden rounded-2xl bg-black text-white overflow-hidden border border-slate-700 shadow-xl">
+        <div class="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-800 text-xs">
+          <span class="font-bold flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span> Live Batch Scanner</span>
+          <div class="flex gap-2">
+            <button type="button" onclick="switchLiveCamera()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 font-semibold">Flip Camera</button>
+            <button type="button" onclick="stopLiveCamera()" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 font-semibold">Close</button>
+          </div>
         </div>
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-bold">Page Size:</span>
-          <select id="scan-pagesize" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold">
-            <option value="a4-fit" selected>A4 (With Margin)</option>
-            <option value="a4-full">A4 Full Bleed</option>
-            <option value="auto">Original Aspect</option>
-          </select>
+        <div class="relative flex justify-center bg-black">
+          <video id="live-cam-video" autoplay playsinline class="max-h-[380px] w-full object-contain"></video>
+          <div class="pointer-events-none absolute inset-6 border-2 border-dashed border-amber-400/70 rounded-xl"></div>
         </div>
-        <div class="ml-auto flex flex-wrap gap-2">
-          <button type="button" onclick="printScanPages()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-1.5">
-            <i data-lucide="printer" class="w-3.5 h-3.5"></i> Print A4
-          </button>
-          <button type="button" onclick="exportScanPdf()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
-            <i data-lucide="file-down" class="w-3.5 h-3.5"></i> Save Clean PDF
+        <div class="p-3 bg-slate-900 flex items-center justify-between">
+          <span id="live-cam-count" class="text-xs text-slate-300 font-medium">Pages scanned: 0</span>
+          <button type="button" onclick="captureLiveFrame()" class="px-5 py-2.5 rounded-full bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm shadow-lg inline-flex items-center gap-2">
+            <i data-lucide="camera" class="w-4 h-4"></i> Snap Page
           </button>
         </div>
       </div>
 
-      <!-- Perspective Crop Editor Modal/Panel -->
-      <div id="crop-editor-panel" class="hidden p-4 rounded-2xl bg-slate-900 text-white space-y-3 border border-slate-700">
+      <!-- Global Toolbar -->
+      <div class="flex flex-wrap items-center gap-3 p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-bold">Filter:</span>
+          <select id="scan-filter" onchange="applyGlobalScanFilter(this.value)" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold">
+            <option value="magic" selected>Magic Color (Pro)</option>
+            <option value="docs">Docs Lighten</option>
+            <option value="bw">B&amp;W Adaptive (Xerox)</option>
+            <option value="gray">Grayscale</option>
+            <option value="eco">Eco Save-Ink</option>
+            <option value="none">Original</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-bold">Layout:</span>
+          <select id="scan-pagesize" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold">
+            <option value="a4-fit" selected>A4 Margin</option>
+            <option value="a4-full">A4 Full Page</option>
+          </select>
+        </div>
+        <label class="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+          <input id="scan-page-nums" type="checkbox" checked class="accent-blue-600 rounded" /> Page Numbers
+        </label>
+        <div class="ml-auto flex flex-wrap gap-2">
+          <button type="button" onclick="printScanPages()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-1.5">
+            <i data-lucide="printer" class="w-3.5 h-3.5"></i> Print A4
+          </button>
+          <button type="button" onclick="shareScanPdf()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+            <i data-lucide="share-2" class="w-3.5 h-3.5"></i> Share
+          </button>
+          <button type="button" onclick="exportScanPdf()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow">
+            <i data-lucide="file-down" class="w-3.5 h-3.5"></i> Save PDF
+          </button>
+        </div>
+      </div>
+
+      <!-- Perspective Crop & Live Filter Studio -->
+      <div id="crop-editor-panel" class="hidden p-4 rounded-2xl bg-slate-950 text-white space-y-4 border border-slate-700 shadow-xl">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="font-bold text-sm flex items-center gap-2">
             <i data-lucide="crop" class="w-4 h-4 text-orange-400"></i>
-            4-Corner Perspective Crop (Kone khinch kar document seedha karein)
+            CamScanner Crop &amp; Enhance Studio
           </div>
           <div class="flex gap-2">
-            <button type="button" onclick="autoDetectCropCorners()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-xs font-bold">Auto-Detect Edges</button>
-            <button type="button" onclick="resetCropCorners()" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold">Reset</button>
+            <button type="button" onclick="autoDetectCropCorners()" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-xs font-bold">Auto-Detect</button>
+            <button type="button" onclick="resetCropCorners()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold">Reset</button>
           </div>
         </div>
-        <div class="flex justify-center bg-black/50 rounded-xl p-2">
-          <canvas id="crop-canvas" class="touch-pad max-w-full max-h-[420px] rounded cursor-crosshair"></canvas>
+
+        <div class="flex justify-center bg-black/70 rounded-xl p-2">
+          <canvas id="crop-canvas" class="touch-pad max-w-full max-h-[380px] rounded cursor-crosshair"></canvas>
         </div>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-4 text-xs">
+
+        <!-- Filter Pills inside Studio -->
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-slate-400">Filter:</span>
+          <button type="button" onclick="setCropFilter('none')" class="crop-flt-btn px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold">Original</button>
+          <button type="button" onclick="setCropFilter('docs')" class="crop-flt-btn px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold">Docs</button>
+          <button type="button" onclick="setCropFilter('magic')" class="crop-flt-btn px-3 py-1 rounded-lg bg-orange-600 text-xs font-semibold">Magic Color</button>
+          <button type="button" onclick="setCropFilter('gray')" class="crop-flt-btn px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold">Grayscale</button>
+          <button type="button" onclick="setCropFilter('bw')" class="crop-flt-btn px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold">B&amp;W Sharp</button>
+          <button type="button" onclick="setCropFilter('eco')" class="crop-flt-btn px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold">Eco</button>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-800">
+          <div class="flex flex-wrap items-center gap-4 text-xs">
             <label>Brightness: <input id="crop-bright" type="range" min="-50" max="60" value="0" class="accent-orange-500 align-middle" /></label>
             <label>Contrast: <input id="crop-contrast" type="range" min="-20" max="80" value="20" class="accent-orange-500 align-middle" /></label>
           </div>
           <div class="flex gap-2">
-            <button type="button" onclick="closeCropEditor()" class="px-4 py-2 rounded-xl bg-slate-700 text-xs font-bold">Cancel</button>
-            <button type="button" onclick="applyCropAndSave()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold">Apply Crop &amp; Enhance</button>
+            <button type="button" onclick="closeCropEditor()" class="px-4 py-2 rounded-xl bg-slate-800 text-xs font-bold">Cancel</button>
+            <button type="button" onclick="applyCropAndSave()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold">✓ Done</button>
           </div>
         </div>
       </div>
@@ -798,24 +868,69 @@ function renderImg2PdfTool(body) {
   if (window.lucide) lucide.createIcons();
 }
 
+async function startLiveCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showToast('Live camera browser mein blocked hai — Phone Camera button use karein.', 'info');
+    return;
+  }
+  try {
+    stopLiveCamera();
+    liveStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: liveFacing, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    const v = document.getElementById('live-cam-video');
+    v.srcObject = liveStream;
+    document.getElementById('live-cam-panel').classList.remove('hidden');
+    document.getElementById('live-cam-count').textContent = `Pages scanned: ${scanPages.length}`;
+  } catch (e) {
+    showToast('Camera permission denied ya unavailable — Phone Camera button use karein.', 'error');
+  }
+}
+
+function stopLiveCamera() {
+  if (liveStream) {
+    liveStream.getTracks().forEach(t => t.stop());
+    liveStream = null;
+  }
+  const p = document.getElementById('live-cam-panel');
+  if (p) p.classList.add('hidden');
+}
+
+function switchLiveCamera() {
+  liveFacing = liveFacing === 'environment' ? 'user' : 'environment';
+  startLiveCamera();
+}
+
+async function captureLiveFrame() {
+  const v = document.getElementById('live-cam-video');
+  if (!v || !v.videoWidth) return;
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  const url = c.toDataURL('image/jpeg', 0.92);
+  const globalFilter = document.getElementById('scan-filter').value;
+  scanPages.push({
+    name: `CamScan_${scanPages.length + 1}.jpg`,
+    origSrc: url,
+    corners: [{ x: 0.05, y: 0.05 }, { x: 0.95, y: 0.05 }, { x: 0.95, y: 0.95 }, { x: 0.05, y: 0.95 }],
+    rot: 0, filter: globalFilter, brightness: 0, contrast: 20, processedUrl: ''
+  });
+  document.getElementById('live-cam-count').textContent = `Pages scanned: ${scanPages.length}`;
+  await renderScanPreviews();
+  showToast(`Page ${scanPages.length} captured!`, 'success');
+}
+
 async function addScanImages(files) {
   if (!files || files.length === 0) return;
   const globalFilter = document.getElementById('scan-filter').value;
   for (const f of files) {
     const url = await readFileAsDataURL(f);
     scanPages.push({
-      name: f.name,
-      origSrc: url,
+      name: f.name, origSrc: url,
       corners: [{ x: 0.04, y: 0.04 }, { x: 0.96, y: 0.04 }, { x: 0.96, y: 0.96 }, { x: 0.04, y: 0.96 }],
-      rot: 0,
-      filter: globalFilter,
-      brightness: 0,
-      contrast: 20,
-      processedUrl: ''
+      rot: 0, filter: globalFilter, brightness: 0, contrast: 20, processedUrl: ''
     });
   }
   await renderScanPreviews();
-  showToast(`${files.length} page(s) added to scanner!`, 'success');
+  showToast(`${files.length} page(s) added!`, 'success');
 }
 
 function applyGlobalScanFilter(val) {
@@ -823,25 +938,18 @@ function applyGlobalScanFilter(val) {
   renderScanPreviews();
 }
 
-// Perspective Warp (Homography) from 4 normalized corners -> flat rectangle
 function computeHomography(srcPts, dstPts) {
-  const A = [];
-  const b = [];
+  const A = [], b = [];
   for (let i = 0; i < 4; i++) {
-    const sx = srcPts[i].x, sy = srcPts[i].y;
-    const dx = dstPts[i].x, dy = dstPts[i].y;
-    A.push([dx, dy, 1, 0, 0, 0, -sx * dx, -sx * dy]);
-    b.push(sx);
-    A.push([0, 0, 0, dx, dy, 1, -sy * dx, -sy * dy]);
-    b.push(sy);
+    const sx = srcPts[i].x, sy = srcPts[i].y, dx = dstPts[i].x, dy = dstPts[i].y;
+    A.push([dx, dy, 1, 0, 0, 0, -sx * dx, -sx * dy]); b.push(sx);
+    A.push([0, 0, 0, dx, dy, 1, -sy * dx, -sy * dy]); b.push(sy);
   }
-  // Gaussian elimination 8x8
   const n = 8;
   for (let i = 0; i < n; i++) {
     let maxR = i;
     for (let k = i + 1; k < n; k++) if (Math.abs(A[k][i]) > Math.abs(A[maxR][i])) maxR = k;
-    [A[i], A[maxR]] = [A[maxR], A[i]];
-    [b[i], b[maxR]] = [b[maxR], b[i]];
+    [A[i], A[maxR]] = [A[maxR], A[i]]; [b[i], b[maxR]] = [b[maxR], b[i]];
     const piv = A[i][i] || 1e-9;
     for (let j = i; j < n; j++) A[i][j] /= piv;
     b[i] /= piv;
@@ -856,7 +964,6 @@ function computeHomography(srcPts, dstPts) {
 }
 
 function warpAndFilterPage(img, pageObj) {
-  // First draw source onto temp canvas
   const sw = img.width, sh = img.height;
   const sc = document.createElement('canvas');
   sc.width = sw; sc.height = sh;
@@ -875,8 +982,7 @@ function warpAndFilterPage(img, pageObj) {
   const maxDim = 1400;
   if (dw > maxDim || dh > maxDim) {
     const scale = maxDim / Math.max(dw, dh);
-    dw = Math.round(dw * scale);
-    dh = Math.round(dh * scale);
+    dw = Math.round(dw * scale); dh = Math.round(dh * scale);
   }
 
   const dstPts = [{ x: 0, y: 0 }, { x: dw, y: 0 }, { x: dw, y: dh }, { x: 0, y: dh }];
@@ -912,10 +1018,11 @@ function warpAndFilterPage(img, pageObj) {
       }
 
       if (flt === 'magic') {
-        // CamScanner Magic Color: whiten light paper, sharpen ink
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (lum > 175) { r = Math.min(255, r * 1.12); g = Math.min(255, g * 1.12); b = Math.min(255, b * 1.12); }
-        else { r *= 0.88; g *= 0.88; b *= 0.88; }
+        if (lum > 170) { r = Math.min(255, r * 1.15); g = Math.min(255, g * 1.15); b = Math.min(255, b * 1.15); }
+        else { r *= 0.85; g *= 0.85; b *= 0.85; }
+      } else if (flt === 'docs') {
+        r = Math.min(255, r + 22); g = Math.min(255, g + 22); b = Math.min(255, b + 22);
       } else if (flt === 'gray') {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         r = g = b = lum;
@@ -923,6 +1030,10 @@ function warpAndFilterPage(img, pageObj) {
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
         const v = lum > 142 ? 255 : (lum < 95 ? 0 : (lum - 95) * 5.4);
         r = g = b = Math.min(255, Math.max(0, v));
+      } else if (flt === 'eco') {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const v = lum > 155 ? 255 : Math.min(255, lum + 55);
+        r = g = b = v;
       }
 
       od[di] = r; od[di + 1] = g; od[di + 2] = b; od[di + 3] = 255;
@@ -930,12 +1041,10 @@ function warpAndFilterPage(img, pageObj) {
   }
   octx.putImageData(outImg, 0, 0);
 
-  // Apply rotation if any
   if (pageObj.rot % 360 === 0) return outC;
   const rotC = document.createElement('canvas');
   const swap = pageObj.rot === 90 || pageObj.rot === 270;
-  rotC.width = swap ? dh : dw;
-  rotC.height = swap ? dw : dh;
+  rotC.width = swap ? dh : dw; rotC.height = swap ? dw : dh;
   const rctx = rotC.getContext('2d');
   rctx.translate(rotC.width / 2, rotC.height / 2);
   rctx.rotate((pageObj.rot * Math.PI) / 180);
@@ -954,12 +1063,12 @@ async function renderScanPreviews() {
     const card = document.createElement('div');
     card.className = 'rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 space-y-2.5 shadow-sm';
     card.innerHTML = `
-      <div class="relative bg-slate-100 dark:bg-slate-900 rounded-xl overflow-hidden h-48 flex items-center justify-center">
+      <div class="relative bg-slate-100 dark:bg-slate-900 rounded-xl overflow-hidden h-52 flex items-center justify-center">
         <img src="${p.processedUrl}" class="max-w-full max-h-full object-contain" />
-        <span class="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/70 text-white text-[10px] font-bold">Page ${i + 1}</span>
+        <span class="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-bold">Page ${i + 1} • ${p.filter.toUpperCase()}</span>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs">
-        <button type="button" onclick="openCropEditor(${i})" class="px-2.5 py-1.5 rounded-lg bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300 font-bold">✂ Crop</button>
+        <button type="button" onclick="openCropEditor(${i})" class="px-2.5 py-1.5 rounded-lg bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300 font-bold">✂ Crop &amp; Filter</button>
         <button type="button" onclick="scanPages[${i}].rot=(scanPages[${i}].rot+90)%360;renderScanPreviews()" class="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">↻ 90°</button>
         <button type="button" onclick="if(${i}>0){[scanPages[${i}],scanPages[${i}-1]]=[scanPages[${i}-1],scanPages[${i}]];renderScanPreviews()}" class="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">←</button>
         <a href="${p.processedUrl}" download="Shersha_Scan_P${i + 1}.jpg" class="px-2.5 py-1.5 rounded-lg bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 font-bold">JPG</a>
@@ -978,6 +1087,12 @@ async function openCropEditor(idx) {
   document.getElementById('crop-editor-panel').classList.remove('hidden');
   await drawCropCanvas();
   setupCropCanvasEvents();
+}
+
+function setCropFilter(flt) {
+  if (cropEditIdx < 0) return;
+  scanPages[cropEditIdx].filter = flt;
+  showToast(`Filter: ${flt.toUpperCase()} selected`, 'info');
 }
 
 function closeCropEditor() {
@@ -1000,7 +1115,6 @@ async function autoDetectCropCorners() {
   const ctx = c.getContext('2d');
   ctx.drawImage(img, 0, 0, w, h);
   const d = ctx.getImageData(0, 0, w, h).data;
-  // Find bounding box of bright paper region
   let minX = w, maxX = 0, minY = h, maxY = 0;
   for (let y = 4; y < h - 4; y++) {
     for (let x = 4; x < w - 4; x++) {
@@ -1031,7 +1145,7 @@ async function drawCropCanvas() {
   const p = scanPages[cropEditIdx];
   const img = await loadImage(p.origSrc);
   const c = document.getElementById('crop-canvas');
-  const scale = Math.min(600 / img.width, 400 / img.height, 1);
+  const scale = Math.min(600 / img.width, 380 / img.height, 1);
   c.width = Math.round(img.width * scale);
   c.height = Math.round(img.height * scale);
   const ctx = c.getContext('2d');
@@ -1049,7 +1163,7 @@ async function drawCropCanvas() {
   pts.forEach(pt => {
     ctx.fillStyle = '#f97316';
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 9, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 10, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
@@ -1068,7 +1182,7 @@ function setupCropCanvasEvents() {
     if (cropEditIdx < 0) return;
     const pos = getXY(e);
     const corners = scanPages[cropEditIdx].corners;
-    let best = -1, bestD = 0.08;
+    let best = -1, bestD = 0.09;
     corners.forEach((pt, idx) => {
       const d = Math.hypot(pt.x - pos.x, pt.y - pos.y);
       if (d < bestD) { bestD = d; best = idx; }
@@ -1094,7 +1208,7 @@ async function applyCropAndSave() {
   scanPages[cropEditIdx].contrast = parseInt(document.getElementById('crop-contrast').value, 10);
   closeCropEditor();
   await renderScanPreviews();
-  showToast('Perspective crop & enhancement applied!', 'success');
+  showToast('Crop & enhancement applied!', 'success');
 }
 
 function printScanPages() {
@@ -1102,9 +1216,9 @@ function printScanPages() {
   printDataUrls(scanPages.map(p => p.processedUrl));
 }
 
-async function exportScanPdf() {
-  if (scanPages.length === 0) { showToast('Kam se kam 1 image add karein.', 'error'); return; }
+async function buildScanPdfBlob() {
   const mode = document.getElementById('scan-pagesize').value;
+  const addNums = document.getElementById('scan-page-nums').checked;
   const { jsPDF } = window.jspdf;
   const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
   for (let i = 0; i < scanPages.length; i++) {
@@ -1114,15 +1228,32 @@ async function exportScanPdf() {
     if (mode === 'a4-full') {
       pdf.addImage(url, 'JPEG', 0, 0, 210, 297);
     } else {
-      const margin = mode === 'a4-fit' ? 10 : 0;
+      const margin = 10;
       const maxW = 210 - margin * 2, maxH = 297 - margin * 2;
       const ratio = Math.min(maxW / img.width, maxH / img.height);
       const w = img.width * ratio, h = img.height * ratio;
       pdf.addImage(url, 'JPEG', (210 - w) / 2, (297 - h) / 2, w, h);
     }
+    if (addNums) {
+      pdf.setFontSize(9);
+      pdf.setTextColor(120);
+      pdf.text(`Page ${i + 1} of ${scanPages.length}`, 105, 292, { align: 'center' });
+    }
   }
-  downloadBlob(pdf.output('blob'), 'Shersha_CamScan.pdf');
+  return pdf.output('blob');
+}
+
+async function exportScanPdf() {
+  if (scanPages.length === 0) { showToast('Kam se kam 1 image add karein.', 'error'); return; }
+  const blob = await buildScanPdfBlob();
+  downloadBlob(blob, 'Shersha_CamScan.pdf');
   showToast('Clean CamScanner PDF created!', 'success');
+}
+
+async function shareScanPdf() {
+  if (scanPages.length === 0) { showToast('Kam se kam 1 image add karein.', 'error'); return; }
+  const blob = await buildScanPdfBlob();
+  shareBlob(blob, 'Shersha_CamScan.pdf');
 }
 
 // ---------- 5. PDF TO IMAGE ----------
